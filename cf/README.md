@@ -33,7 +33,7 @@
 
 ```js
 let userID = '你的UUID';
-const xhttpPath = '/你的随机路径';
+const transportPath = '/你的随机路径';
 const proxyIPs = ['proxyip.cmliussss.net'];
 const strictXHTTPPadding = false;
 ```
@@ -41,9 +41,9 @@ const strictXHTTPPadding = false;
 说明：
 
 - `userID`：VLESS 用户 UUID。
-- `xhttpPath`：XHTTP 路径，客户端需完全一致。
+- `transportPath`：XHTTP 路径，客户端需完全一致。
 - `proxyIPs`：Cloudflare 前置站点的中转地址列表；未设置环境变量 `proxyip` 时随机取一个。
-- `strictXHTTPPadding`：设为 `true` 时校验客户端请求 `Referer` 中的 `x_padding` 长度。
+- `strictPadding`：设为 `true` 时校验客户端请求 `Referer` 中的 `x_padding` 长度。
 
 Node 变量（可选）：
 
@@ -57,7 +57,7 @@ proxyip = proxyip.cmliussss.net:443
 
 | 路径 | 行为 |
 | --- | --- |
-| `POST /<xhttpPath>/` | XHTTP `stream-one` 入口，VLESS over XHTTP |
+| `POST /<transportPath>/` | XHTTP `stream-one` 入口，VLESS over XHTTP |
 | `GET /<userID>` | 分享页：VLESS 链接（带 `sni`）、Xray JSON、Mihomo YAML |
 | `GET /cf` | 返回 Cloudflare 请求元数据 JSON |
 | 其他路径 | 反代到 `maimai.sega.jp` 作为伪装页，不返回 404 |

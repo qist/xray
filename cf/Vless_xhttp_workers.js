@@ -1,14 +1,22 @@
-// Pure VLESS over XHTTP (stream-one) for Cloudflare Workers
+// Pure VLESS transport (stream-one) for Cloudflare Workers
 // Based on cf/Vless_workers.js, WS code removed.
 // @ts-ignore
 import { connect } from 'cloudflare:sockets';
 
-let userID = '00000000-0000-4000-8000-000000000000';
-const xhttpPath = '/xhttp-path';
-const proxyIPs = ['proxyip.cmliussss.net'];
-const strictXHTTPPadding = false;
+let userID = '712dfd0a-d3f4-4ce5-8967-08e385695b86';
+const transportPath = '/assets-6iy4xoaw0dgp';
+const proxyIPs = [
+    'proxyip.cmliussss.net',
+    'ProxyIP.US.CMLiussss.net',
+    'ProxyIP.JP.CMLiussss.net',
+    'ProxyIP.SG.CMLiussss.net',
+    'proxyip.us.fxxk.dedyn.io',
+];
+const strictPadding = false;
+const dohURL = 'https://cloudflare-dns.com/dns-query';
 
-if (!isValidUUID(userID)) {
+const configuredUserIds = userID.includes(',') ? userID.split(',').map(u => u.trim()) : [userID];
+if (!configuredUserIds.every(isValidUUID)) {
     throw new Error('uuid is not valid');
 }
 
@@ -21,7 +29,7 @@ function randStr(n) {
     return s;
 }
 
-function xhttpHeaders() {
+function transportHeaders() {
     const padLen = 100 + Math.floor(Math.random() * 901);
     const h = new Headers({
         'Content-Type': 'text/event-stream',
@@ -36,8 +44,8 @@ function xhttpHeaders() {
     return h;
 }
 
-function xhttpNotFound() {
-    return new Response('Not Found', { status: 404, headers: xhttpHeaders() });
+function transportNotFound() {
+    return new Response('Not Found', { status: 404, headers: transportHeaders() });
 }
 
 class BodyReader {
@@ -73,7 +81,7 @@ class BodyReader {
     }
 }
 
-async function readXHTTPVlessHeader(br) {
+async function readHeader(br) {
     const prefix = await br.exact(18);
     const optLen = prefix[17];
     const fixed = await br.exact(4 + optLen);
@@ -102,42 +110,63 @@ async function readXHTTPVlessHeader(br) {
     return header;
 }
 
-function parseProxy(value) {
-    if (!value) return null;
-    const v = `${value}`.trim();
-    if (!v) return null;
-    if (v.includes(']:')) {
-        const i = v.lastIndexOf(':');
-        return { host: v.slice(0, i), port: Number(v.slice(i + 1)) || 443 };
+function parseProxyEntry(entry) {
+    const raw = `${entry || ''}`.trim();
+    if (!raw) return null;
+    if (raw.startsWith('[')) {
+        const m = raw.match(/^\[([^\]]+)\](?::(\d+))?$/);
+        if (m) return { host: m[1], port: Number(m[2]) || 443 };
     }
-    const m = v.match(/^(.*?)(?::(\d+))?$/);
-    return { host: m[1], port: Number(m[2]) || 443 };
+    const colons = (raw.match(/:/g) || []).length;
+    if (colons === 1) {
+        const idx = raw.lastIndexOf(':');
+        if (/^\d+$/.test(raw.slice(idx + 1))) {
+            return { host: raw.slice(0, idx), port: Number(raw.slice(idx + 1)) || 443 };
+        }
+    }
+    return { host: raw, port: 443 };
 }
 
-async function QistXHTTPHandler(request, env) {
-    if (strictXHTTPPadding) {
+function parseProxyList(raw) {
+    const items = Array.isArray(raw) ? raw : `${raw || ''}`.split(/[\s,]+/);
+    const seen = new Set();
+    const out = [];
+    for (const item of items) {
+        const s = `${item || ''}`.trim();
+        if (!s || seen.has(s)) continue;
+        seen.add(s);
+        out.push(s);
+    }
+    return out;
+}
+
+async function QistHandler(request, env) {
+    if (strictPadding) {
         const ref = request.headers.get('Referer') || '';
         const m = ref.match(/[?&]x_padding=([^&]+)/);
         if (!m || m[1].length < 64 || m[1].length > 2048) {
-            return xhttpNotFound();
+            return transportNotFound();
         }
     }
     if (!request.body) {
-        return new Response('Bad Request', { status: 400, headers: xhttpHeaders() });
+        return new Response('Bad Request', { status: 400, headers: transportHeaders() });
     }
 
     const br = new BodyReader(request.body);
     try {
-        const header = await readXHTTPVlessHeader(br);
+        const header = await readHeader(br);
         const parsed = await processQistHeader(header.buffer, userID);
         if (parsed.hasError) throw new Error(parsed.message);
-        if (parsed.isUDP) throw new Error('UDP is not supported in XHTTP Worker');
         if (parsed.portRemote === 25) throw new Error('port 25 is blocked by Workers');
-        const rawProxy = (env && env.proxyip) || proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
-        const proxyAddr = parseProxy(rawProxy);
-        return await handleXHTTPOutBound(parsed.addressRemote, parsed.portRemote, br, parsed.vsVersion, proxyAddr);
+        if (parsed.isUDP) {
+            if (parsed.portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
+            return await handleUdpOutBound(br, parsed.vsVersion);
+        }
+        const envProxyList = parseProxyList(env && env.proxyip);
+        const proxyList = envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
+        return await handleTcpOutBound(parsed.addressRemote, parsed.portRemote, br, parsed.vsVersion, proxyList);
     } catch (e) {
-        return new Response('Bad Request', { status: 400, headers: xhttpHeaders() });
+        return new Response('Bad Request', { status: 400, headers: transportHeaders() });
     }
 }
 
@@ -176,35 +205,66 @@ async function isCloudflareIP(ip) {
     return list.some(c => inCidr(ip, c));
 }
 
-async function handleXHTTPOutBound(addressRemote, portRemote, br, vsVersion, proxyAddr) {
-    let dialHost;
-    let dialPort = portRemote;
-    let viaProxy = false;
-
-    const directIP = await resolveToIP(addressRemote);
-    if (!directIP) {
-        throw new Error(`no ip for ${addressRemote}`);
-    }
-
-    // 非 CF 目标直接由 Worker 出口发出；CF 前置目标才走 proxyip
-    if (proxyAddr && await isCloudflareIP(directIP)) {
-        dialHost = proxyAddr.host;
-        dialPort = proxyAddr.port;
-        viaProxy = true;
-    } else {
-        dialHost = directIP;
-    }
-
-    let tcpSocket;
+async function connectWithTimeout(hostname, port, timeoutMs = 8000) {
+    const sock = connect({ hostname, port }, { allowHalfOpen: true });
+    let timer = null;
     try {
-        tcpSocket = connect({ hostname: dialHost, port: dialPort }, { allowHalfOpen: true });
-        await tcpSocket.opened;
+        await Promise.race([
+            sock.opened,
+            new Promise((_, reject) => {
+                timer = setTimeout(() => reject(new Error('connect timeout')), timeoutMs);
+            })
+        ]);
     } catch (e) {
-        if (viaProxy || !proxyAddr) throw e;
-        dialHost = await resolveToIP(proxyAddr.host);
-        dialPort = proxyAddr.port;
-        tcpSocket = connect({ hostname: dialHost, port: dialPort }, { allowHalfOpen: true });
-        await tcpSocket.opened;
+        if (timer) clearTimeout(timer);
+        try { sock.close(); } catch (_) {}
+        throw e;
+    }
+    if (timer) clearTimeout(timer);
+    return sock;
+}
+
+async function handleTcpOutBound(addressRemote, portRemote, br, vsVersion, proxyList) {
+    let directIP = '';
+    try {
+        directIP = await resolveToIP(addressRemote);
+    } catch (_) {}
+
+    const candidates = [];
+    if (directIP) {
+        const isCf = await isCloudflareIP(directIP);
+        if (!isCf) {
+            candidates.push({ host: directIP, port: portRemote, isIP: true });
+        }
+    }
+    for (const raw of proxyList || []) {
+        const p = parseProxyEntry(raw);
+        if (p && p.host) {
+            candidates.push({ host: p.host, port: p.port, isIP: false });
+        }
+    }
+    if (!candidates.length) {
+        throw new Error(`no dial target for ${addressRemote}`);
+    }
+
+    let tcpSocket = null;
+    let lastError = null;
+    for (const candidate of candidates) {
+        try {
+            let host = candidate.host;
+            if (!candidate.isIP) {
+                host = await resolveToIP(host);
+                if (!host) throw new Error(`no ip for ${candidate.host}`);
+            }
+            tcpSocket = await connectWithTimeout(host, candidate.port);
+            break;
+        } catch (e) {
+            lastError = e;
+            tcpSocket = null;
+        }
+    }
+    if (!tcpSocket) {
+        throw lastError || new Error('all dial attempts failed');
     }
 
     const { readable, writable } = new TransformStream();
@@ -242,7 +302,64 @@ async function handleXHTTPOutBound(addressRemote, portRemote, br, vsVersion, pro
         }
     })();
 
-    return new Response(readable, { headers: xhttpHeaders() });
+    return new Response(readable, { headers: transportHeaders() });
+}
+
+async function handleUdpOutBound(br, vsVersion) {
+    const { readable, writable } = new TransformStream();
+    const writer = writable.getWriter();
+    const vsResponseHeader = new Uint8Array([vsVersion[0], 0]);
+    let headerSent = false;
+
+    (async () => {
+        let pending = new Uint8Array(0);
+        const sendDnsPacket = async (udpData) => {
+            const resp = await fetch(dohURL, {
+                method: 'POST',
+                headers: { 'content-type': 'application/dns-message' },
+                body: udpData,
+            });
+            if (!resp.ok) return;
+            const result = await resp.arrayBuffer();
+            const len = result.byteLength;
+            const out = new Uint8Array(2 + len);
+            out[0] = (len >> 8) & 0xff;
+            out[1] = len & 0xff;
+            out.set(new Uint8Array(result), 2);
+            if (!headerSent) {
+                await writer.write(vsResponseHeader);
+                headerSent = true;
+            }
+            await writer.write(out);
+        };
+
+        try {
+            for await (const chunk of br.rest()) {
+                const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
+                const merged = new Uint8Array(pending.length + u8.length);
+                merged.set(pending, 0);
+                merged.set(u8, pending.length);
+                pending = merged;
+                while (pending.length >= 2) {
+                    const pktLen = (pending[0] << 8) | pending[1];
+                    if (pending.length < 2 + pktLen) break;
+                    const udpData = pending.slice(2, 2 + pktLen);
+                    pending = pending.slice(2 + pktLen);
+                    try {
+                        await sendDnsPacket(udpData);
+                    } catch (_) {}
+                }
+            }
+        } catch (_) {
+        } finally {
+            try {
+                if (!headerSent) await writer.write(vsResponseHeader);
+            } catch (_) {}
+            try { await writer.close(); } catch (_) {}
+        }
+    })();
+
+    return new Response(readable, { headers: transportHeaders() });
 }
 
 function isIPv4Address(host) {
@@ -293,21 +410,28 @@ async function resolveToIP(host) {
     return ipV6 || '';
 }
 
-async function processQistHeader(vsBuffer, userID) {
-    if (vsBuffer.byteLength < 24) {
+async function processQistHeader(input, userID) {
+    let vsBuffer = input;
+    if (ArrayBuffer.isView(vsBuffer)) {
+        vsBuffer = vsBuffer.buffer.slice(vsBuffer.byteOffset, vsBuffer.byteOffset + vsBuffer.byteLength);
+    }
+    if (!vsBuffer || vsBuffer.byteLength < 22) {
         return { hasError: true, message: 'invalid data' };
     }
     const version = new Uint8Array(vsBuffer.slice(0, 1));
     const slicedBuffer = new Uint8Array(vsBuffer.slice(1, 17));
-    const slicedBufferString = stringify(slicedBuffer);
-    const uuids = userID.includes(',') ? userID.split(',') : [userID];
-    let isValidUser = uuids.some(u => slicedBufferString === u.trim());
-    if (!isValidUser) {
+    const slicedBufferString = unsafeStringify(slicedBuffer);
+    const uuids = userID.includes(',') ? userID.split(',').map(u => u.trim()) : [userID.trim()];
+    if (!uuids.some(u => slicedBufferString === u)) {
         return { hasError: true, message: 'invalid user' };
     }
 
     const optLength = new Uint8Array(vsBuffer.slice(17, 18))[0];
-    const command = new Uint8Array(vsBuffer.slice(18 + optLength, 18 + optLength + 1))[0];
+    const commandIndex = 18 + optLength;
+    if (vsBuffer.byteLength < commandIndex + 4) {
+        return { hasError: true, message: 'invalid data' };
+    }
+    const command = new Uint8Array(vsBuffer.slice(commandIndex, commandIndex + 1))[0];
     let isUDP = false;
     if (command === 1) {
     } else if (command === 2) {
@@ -316,35 +440,43 @@ async function processQistHeader(vsBuffer, userID) {
         return { hasError: true, message: `command ${command} is not supported` };
     }
 
-    const portIndex = 18 + optLength + 1;
+    const portIndex = commandIndex + 1;
     const portBuffer = vsBuffer.slice(portIndex, portIndex + 2);
     const portRemote = new DataView(portBuffer).getUint16(0);
 
-    let addressIndex = portIndex + 2;
+    const addressIndex = portIndex + 2;
     const addressBuffer = new Uint8Array(vsBuffer.slice(addressIndex, addressIndex + 1));
     const addressType = addressBuffer[0];
     let addressLength = 0;
     let addressValueIndex = addressIndex + 1;
     let addressValue = '';
-    switch (addressType) {
-        case 1:
-            addressLength = 4;
-            addressValue = new Uint8Array(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength)).join('.');
-            break;
-        case 2:
-            addressLength = new Uint8Array(vsBuffer.slice(addressValueIndex, addressValueIndex + 1))[0];
-            addressValueIndex += 1;
-            addressValue = new TextDecoder().decode(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength));
-            break;
-        case 3:
-            addressLength = 16;
-            const dataView = new DataView(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength));
-            const ipv6 = [];
-            for (let i = 0; i < 8; i++) ipv6.push(dataView.getUint16(i * 2).toString(16));
-            addressValue = ipv6.join(':');
-            break;
-        default:
-            return { hasError: true, message: `invalid addressType is ${addressType}` };
+    if (addressType === 1) {
+        addressLength = 4;
+    } else if (addressType === 2) {
+        if (vsBuffer.byteLength < addressValueIndex + 1) {
+            return { hasError: true, message: 'invalid data' };
+        }
+        addressLength = new Uint8Array(vsBuffer.slice(addressValueIndex, addressValueIndex + 1))[0];
+        addressValueIndex += 1;
+    } else if (addressType === 3) {
+        addressLength = 16;
+    } else {
+        return { hasError: true, message: `invalid addressType is ${addressType}` };
+    }
+
+    if (vsBuffer.byteLength < addressValueIndex + addressLength) {
+        return { hasError: true, message: 'invalid data' };
+    }
+
+    if (addressType === 1) {
+        addressValue = new Uint8Array(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength)).join('.');
+    } else if (addressType === 2) {
+        addressValue = new TextDecoder().decode(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength));
+    } else if (addressType === 3) {
+        const dataView = new DataView(vsBuffer.slice(addressValueIndex, addressValueIndex + addressLength));
+        const ipv6 = [];
+        for (let i = 0; i < 8; i++) ipv6.push(dataView.getUint16(i * 2).toString(16));
+        addressValue = ipv6.join(':');
     }
     if (!addressValue) {
         return { hasError: true, message: `addressValue is empty, addressType is ${addressType}` };
@@ -384,9 +516,9 @@ function stringify(arr, offset = 0) {
     return uuid;
 }
 
-function getXhttpConfig(userID, hostName) {
+function getQistConfig(userID, hostName) {
     const name = `${hostName}-xhttp`;
-    const share = `vless://${userID}@${hostName}:443?encryption=none&security=tls&sni=${hostName}&type=xhttp&host=${hostName}&path=${encodeURIComponent(xhttpPath)}&alpn=h3&mode=stream-one#${name}`;
+    const share = `vless://${userID}@${hostName}:443?encryption=none&security=tls&sni=${hostName}&type=xhttp&host=${hostName}&path=${encodeURIComponent(transportPath)}&alpn=h3&mode=stream-one#${name}`;
     const xrayJson = `{
   "outbounds": [{
     "tag": "${name}",
@@ -400,7 +532,7 @@ function getXhttpConfig(userID, hostName) {
       "network": "xhttp",
       "security": "tls",
       "tlsSettings": {"serverName": "${hostName}", "alpn": ["h3"]},
-      "xhttpSettings": {"host": "${hostName}", "path": "${xhttpPath}", "mode": "stream-one"}
+      "xhttpSettings": {"host": "${hostName}", "path": "${transportPath}", "mode": "stream-one"}
     }
   }]
 }`;
@@ -419,7 +551,7 @@ function getXhttpConfig(userID, hostName) {
     network: xhttp
     xhttp-opts:
       host: ${hostName}
-      path: ${xhttpPath}
+      path: ${transportPath}
       mode: stream-one
 `;
     return `==========================纯 XHTTP 节点==============================
@@ -428,10 +560,10 @@ function getXhttpConfig(userID, hostName) {
 端口：443
 UUID：${userID}
 传输：xhttp
-路径：${xhttpPath}
+路径：${transportPath}
 模式：stream-one
 TLS：开启，ALPN h3（用 H2 时改 alpn 为 h2）
-UDP：不支持
+UDP：仅支持 DNS/53（DoH）
 
 分享链接：
 ${share}
@@ -458,14 +590,14 @@ export default {
             }
 
             if (url.pathname === `/${userID}`) {
-                return new Response(getXhttpConfig(userID, host), {
+                return new Response(getQistConfig(userID, host), {
                     status: 200,
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 });
             }
 
-            if (request.method === 'POST' && (url.pathname === xhttpPath || url.pathname === xhttpPath + '/')) {
-                return await QistXHTTPHandler(request, env);
+            if (request.method === 'POST' && (url.pathname === transportPath || url.pathname === transportPath + '/')) {
+                return await QistHandler(request, env);
             }
 
             url.hostname = 'maimai.sega.jp';
@@ -474,7 +606,7 @@ export default {
             return await fetch(proxied);
         } catch (err) {
             /** @type {Error} */ const e = err;
-            return new Response(e.toString(), { status: 500, headers: xhttpHeaders() });
+            return new Response(e.toString(), { status: 500, headers: transportHeaders() });
         }
     },
 };

@@ -1,44 +1,59 @@
 // src/worker.js
 import { connect } from "cloudflare:sockets";
 
-let Pswd = 'trojan';
-const proxyIPs = ['proxyip.cmliussss.net'];
-let hostnames = [''];
+let Pswd = 'Tr0j@n-9fKx7Qm2';
+const proxyIPs = [
+  'proxyip.cmliussss.net',
+  'ProxyIP.US.CMLiussss.net',
+  'ProxyIP.JP.CMLiussss.net',
+  'ProxyIP.SG.CMLiussss.net',
+  'proxyip.us.fxxk.dedyn.io',
+];
+const hostnames = [''];
+
+function parseProxyEntry(entry) {
+  const raw = `${entry || ''}`.trim();
+  if (!raw) return null;
+  if (raw.startsWith('[')) {
+    const m = raw.match(/^\[([^\]]+)\](?::(\d+))?$/);
+    if (m) return { host: m[1], port: m[2] || '443' };
+  }
+  const colons = (raw.match(/:/g) || []).length;
+  if (colons === 1) {
+    const idx = raw.lastIndexOf(':');
+    if (/^\d+$/.test(raw.slice(idx + 1))) {
+      return { host: raw.slice(0, idx), port: raw.slice(idx + 1) };
+    }
+  }
+  return { host: raw, port: '443' };
+}
+
+function parseProxyList(raw) {
+  const items = Array.isArray(raw) ? raw : `${raw || ''}`.split(/[\s,]+/);
+  const seen = new Set();
+  const out = [];
+  for (const item of items) {
+    const s = `${item || ''}`.trim();
+    if (!s || seen.has(s)) continue;
+    seen.add(s);
+    out.push(s);
+  }
+  return out;
+}
 
 let sha224Password;
-let proxyIP = proxyIPs[Math.floor(Math.random() * proxyIPs.length)];
-let proxyPort = proxyIP.match(/:(\d+)$/) ? proxyIP.match(/:(\d+)$/)[1] : '443';
+let proxyIPList = parseProxyList(proxyIPs);
+let proxyIP = parseProxyEntry(proxyIPList[0]).host;
+let proxyPort = parseProxyEntry(proxyIPList[0]).port;
 const worker_default = {
   async fetch(request, env, ctx) {
     try {
-      const { proxyip } = env;  
-      if (proxyip) {
-        if (proxyip.includes(']:')) {
-          let lastColonIndex = proxyip.lastIndexOf(':');
-          proxyPort = proxyip.slice(lastColonIndex + 1);
-          proxyIP = proxyip.slice(0, lastColonIndex);
-
-        } else if (!proxyip.includes(']:') && !proxyip.includes(']')) {
-          [proxyIP, proxyPort = '443'] = proxyip.split(':');
-        } else {
-          proxyPort = '443';
-          proxyIP = proxyip;
-        }
-      } else {
-        if (proxyIP.includes(']:')) {
-          let lastColonIndex = proxyIP.lastIndexOf(':');
-          proxyPort = proxyIP.slice(lastColonIndex + 1);
-          proxyIP = proxyIP.slice(0, lastColonIndex);
-        } else {
-          const match = proxyIP.match(/^(.*?)(?::(\d+))?$/);
-          proxyIP = match[1];
-          let proxyPort = match[2] || '443';
-          console.log("IP:", proxyIP, "Port:", proxyPort);
-        }
-      }
-      console.log('ProxyIP:', proxyIP);
-      console.log('ProxyPort:', proxyPort);
-      Pswd = env.pswd || Pswd
+      const envProxyList = parseProxyList(env && env.proxyip);
+      proxyIPList = envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
+      const firstProxy = parseProxyEntry(proxyIPList[0]);
+      proxyIP = firstProxy ? firstProxy.host : '';
+      proxyPort = firstProxy ? firstProxy.port : '443';
+      Pswd = (env && env.pswd) || Pswd;
       sha224Password = sha256.sha224(Pswd);
       const upgradeHeader = request.headers.get("Upgrade");
       if (!upgradeHeader || upgradeHeader !== 'websocket') {
@@ -73,7 +88,7 @@ const worker_default = {
         return await QistOverWSHandler(request);
       }
     } catch (err) {
-      return new Response(e.toString());
+      return new Response(err.toString(), { status: 500 });
     }
   },
 };
@@ -82,6 +97,7 @@ async function QistOverWSHandler(request) {
   const webSocketPair = new WebSocketPair();
   const [client, webSocket] = Object.values(webSocketPair);
   webSocket.accept();
+  webSocket.binaryType = 'arraybuffer';
   let address = "";
   let portWithRandomLog = "";
   const log = (info, event) => {
@@ -93,17 +109,28 @@ async function QistOverWSHandler(request) {
     value: null,
   };
   let udpStreamWrite = null;
+  const closeRemoteSocket = () => {
+    const sock = remoteSocketWapper.value;
+    remoteSocketWapper.value = null;
+    if (sock) {
+      try { sock.close(); } catch (_) {}
+    }
+  };
   readableWebSocketStream
     .pipeTo(
       new WritableStream({
         async write(chunk, controller) {
+          const data = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
           if (udpStreamWrite) {
-            return udpStreamWrite(chunk);
+            return udpStreamWrite(data);
           }
           if (remoteSocketWapper.value) {
             const writer = remoteSocketWapper.value.writable.getWriter();
-            await writer.write(chunk);
-            writer.releaseLock();
+            try {
+              await writer.write(data);
+            } finally {
+              writer.releaseLock();
+            }
             return;
           }
           const {
@@ -112,7 +139,7 @@ async function QistOverWSHandler(request) {
             portRemote = 443,
             addressRemote = "",
             rawClientData,
-          } = await parseQistkHeader(chunk);
+          } = await parseQistkHeader(data);
           address = addressRemote;
           portWithRandomLog = `${portRemote}--${Math.random()} tcp`;
           if (hasError) {
@@ -123,9 +150,11 @@ async function QistOverWSHandler(request) {
         },
         close() {
           log(`readableWebSocketStream is closed`);
+          closeRemoteSocket();
         },
         abort(reason) {
           log(`readableWebSocketStream is aborted`, JSON.stringify(reason));
+          closeRemoteSocket();
         },
       })
     )
@@ -139,14 +168,18 @@ async function QistOverWSHandler(request) {
   });
 }
 
-async function parseQistkHeader(buffer) {
-  if (buffer.byteLength < 56) {
+async function parseQistkHeader(input) {
+  let buffer = input;
+  if (ArrayBuffer.isView(buffer)) {
+    buffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+  }
+  if (!buffer || buffer.byteLength < 58) {
     return {
       hasError: true,
       message: "invalid data",
     };
   }
-  let crLfIndex = 56;
+  const crLfIndex = 56;
   if (new Uint8Array(buffer.slice(56, 57))[0] !== 0x0d || new Uint8Array(buffer.slice(57, 58))[0] !== 0x0a) {
     return {
       hasError: true,
@@ -162,7 +195,7 @@ async function parseQistkHeader(buffer) {
   }
 
   const socks5DataBuffer = buffer.slice(crLfIndex + 2);
-  if (socks5DataBuffer.byteLength < 6) {
+  if (socks5DataBuffer.byteLength < 4) {
     return {
       hasError: true,
       message: "invalid SOCKS5 request data",
@@ -185,30 +218,42 @@ async function parseQistkHeader(buffer) {
   let addressLength = 0;
   let addressIndex = 2;
   let address = "";
-  switch (atype) {
-    case 1:
-      addressLength = 4;
-      address = new Uint8Array(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength)).join(".");
-      break;
-    case 3:
-      addressLength = new Uint8Array(socks5DataBuffer.slice(addressIndex, addressIndex + 1))[0];
-      addressIndex += 1;
-      address = new TextDecoder().decode(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength));
-      break;
-    case 4:
-      addressLength = 16;
-      const dataView = new DataView(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength));
-      const ipv6 = [];
-      for (let i = 0; i < 8; i++) {
-        ipv6.push(dataView.getUint16(i * 2).toString(16));
-      }
-      address = ipv6.join(":");
-      break;
-    default:
-      return {
-        hasError: true,
-        message: `invalid addressType is ${atype}`,
-      };
+  if (atype === 1) {
+    addressLength = 4;
+  } else if (atype === 3) {
+    if (socks5DataBuffer.byteLength < addressIndex + 1) {
+      return { hasError: true, message: "invalid SOCKS5 request data" };
+    }
+    addressLength = new Uint8Array(socks5DataBuffer.slice(addressIndex, addressIndex + 1))[0];
+    addressIndex += 1;
+    if (addressLength === 0) {
+      return { hasError: true, message: "address is empty, addressType 3" };
+    }
+  } else if (atype === 4) {
+    addressLength = 16;
+  } else {
+    return {
+      hasError: true,
+      message: `invalid addressType is ${atype}`,
+    };
+  }
+
+  // address + port(2) + trailing CRLF(2)
+  if (socks5DataBuffer.byteLength < addressIndex + addressLength + 4) {
+    return { hasError: true, message: "invalid SOCKS5 request data" };
+  }
+
+  if (atype === 1) {
+    address = new Uint8Array(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength)).join(".");
+  } else if (atype === 3) {
+    address = new TextDecoder().decode(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength));
+  } else {
+    const dataView = new DataView(socks5DataBuffer.slice(addressIndex, addressIndex + addressLength));
+    const ipv6 = [];
+    for (let i = 0; i < 8; i++) {
+      ipv6.push(dataView.getUint16(i * 2).toString(16));
+    }
+    address = ipv6.join(":");
   }
 
   if (!address) {
@@ -219,6 +264,12 @@ async function parseQistkHeader(buffer) {
   }
 
   const portIndex = addressIndex + addressLength;
+  if (new Uint8Array(socks5DataBuffer.slice(portIndex + 2, portIndex + 3))[0] !== 0x0d || new Uint8Array(socks5DataBuffer.slice(portIndex + 3, portIndex + 4))[0] !== 0x0a) {
+    return {
+      hasError: true,
+      message: "invalid header format (missing trailing CR LF)",
+    };
+  }
   const portBuffer = socks5DataBuffer.slice(portIndex, portIndex + 2);
   const portRemote = new DataView(portBuffer).getUint16(0);
   return {
@@ -230,7 +281,6 @@ async function parseQistkHeader(buffer) {
 }
 
 async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawClientData, webSocket, log) {
-  if (/^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?).){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/.test(addressRemote)) addressRemote = `${atob('d3d3Lg==')}${addressRemote}${atob('LnNzbGlwLmlv')}`;
   function isIPv4Address(host) {
     return /^(?:(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(?:25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)$/.test(host);
   }
@@ -286,28 +336,34 @@ async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawCli
     remoteSocket.value = tcpSocket2;
     log(`connected to ${address}:${port}`);
     const writer = tcpSocket2.writable.getWriter();
-    await writer.write(rawClientData);
-    writer.releaseLock();
+    try {
+      await writer.write(rawClientData);
+    } finally {
+      writer.releaseLock();
+    }
     return tcpSocket2;
   }
-  async function retry() {
-    try {
-      const resolvedAddress = await resolveToIP(proxyIP || addressRemote);
-      if (!resolvedAddress) {
-        throw new Error(`no ip for ${proxyIP || addressRemote}`);
-      }
-      const tcpSocket2 = await connectAndWrite(resolvedAddress, proxyPort || portRemote);
-      tcpSocket2.closed
-        .catch((error) => {
-          console.log("retry tcpSocket closed error", error);
-        })
-        .finally(() => {
-          safeCloseWebSocket(webSocket);
-        });
-      remoteSocketToWS(tcpSocket2, webSocket, null, log);
-    } catch (error) {
-      console.log("retry error", error);
+  async function retry(index = 0) {
+    const candidates = proxyIPList.length ? proxyIPList : parseProxyList(proxyIPs);
+    if (index >= candidates.length) {
+      console.log("all proxyip retries failed");
       safeCloseWebSocket(webSocket);
+      return;
+    }
+    const candidate = parseProxyEntry(candidates[index]);
+    try {
+      if (!candidate || !candidate.host) {
+        throw new Error("invalid proxyip");
+      }
+      const resolvedAddress = await resolveToIP(candidate.host);
+      if (!resolvedAddress) {
+        throw new Error(`no ip for ${candidate.host}`);
+      }
+      const tcpSocket2 = await connectAndWrite(resolvedAddress, candidate.port || portRemote);
+      remoteSocketToWS(tcpSocket2, webSocket, () => retry(index + 1), log);
+    } catch (error) {
+      console.log(`retry proxyip[${index}] error`, error);
+      retry(index + 1);
     }
   }
   try {
@@ -316,21 +372,27 @@ async function handleTCPOutBound(remoteSocket, addressRemote, portRemote, rawCli
       throw new Error(`no ip for ${addressRemote}`);
     }
     const tcpSocket = await connectAndWrite(resolvedAddress, portRemote);
-    remoteSocketToWS(tcpSocket, webSocket, retry, log);
+    remoteSocketToWS(tcpSocket, webSocket, () => retry(0), log);
   } catch (error) {
     console.log("connect error", error);
-    safeCloseWebSocket(webSocket);
+    retry(0);
   }
 }
 function makeReadableWebSocketStream(webSocketServer, earlyDataHeader, log) {
   let readableStreamCancel = false;
   const stream = new ReadableStream({
     start(controller) {
-      webSocketServer.addEventListener("message", (event) => {
+      webSocketServer.addEventListener("message", async (event) => {
         if (readableStreamCancel) {
           return;
         }
-        const message = event.data;
+        let message = event.data;
+        if (message && typeof message.arrayBuffer === "function" && !(message instanceof ArrayBuffer)) {
+          message = await message.arrayBuffer();
+        }
+        if (readableStreamCancel) {
+          return;
+        }
         controller.enqueue(message);
       });
       webSocketServer.addEventListener("close", () => {
@@ -364,8 +426,16 @@ function makeReadableWebSocketStream(webSocketServer, earlyDataHeader, log) {
   return stream;
 }
 
-async function remoteSocketToWS(remoteSocket, webSocket, retry, log) {
+async function remoteSocketToWS(remoteSocket, webSocket, retry, log, timeoutMs = 6000) {
   let hasIncomingData = false;
+  let timeoutId = null;
+  if (timeoutMs > 0) {
+    timeoutId = setTimeout(() => {
+      if (!hasIncomingData) {
+        try { remoteSocket.close(); } catch (_) {}
+      }
+    }, timeoutMs);
+  }
   await remoteSocket.readable
     .pipeTo(
       new WritableStream({
@@ -376,9 +446,16 @@ async function remoteSocketToWS(remoteSocket, webSocket, retry, log) {
          * @param {*} controller
          */
         async write(chunk, controller) {
-          hasIncomingData = true;
+          if (!hasIncomingData) {
+            hasIncomingData = true;
+            if (timeoutId) {
+              clearTimeout(timeoutId);
+              timeoutId = null;
+            }
+          }
           if (webSocket.readyState !== WS_READY_STATE_OPEN) {
             controller.error("webSocket connection is not open");
+            return;
           }
           webSocket.send(chunk);
         },
@@ -392,8 +469,14 @@ async function remoteSocketToWS(remoteSocket, webSocket, retry, log) {
     )
     .catch((error) => {
       console.error(`remoteSocketToWS error:`, error.stack || error);
-      safeCloseWebSocket(webSocket);
+      if (hasIncomingData || !retry) {
+        safeCloseWebSocket(webSocket);
+      }
     });
+  if (timeoutId) {
+    clearTimeout(timeoutId);
+    timeoutId = null;
+  }
   if (hasIncomingData === false && retry) {
     log(`retry`);
     retry();
@@ -405,6 +488,9 @@ function base64ToArrayBuffer(base64Str) {
   }
   try {
     base64Str = base64Str.replace(/-/g, "+").replace(/_/g, "/");
+    while (base64Str.length % 4 !== 0) {
+      base64Str += "=";
+    }
     const decode = atob(base64Str);
     const arryBuffer = Uint8Array.from(decode, (c) => c.charCodeAt(0));
     return { earlyData: arryBuffer.buffer, error: null };
@@ -435,7 +521,7 @@ export {
 function getQistConfig(Pswd, hostName) {
   const wQisws = `trojan://${Pswd}\u0040${hostName}:80?security=none&type=ws&host=${hostName}&path=%2F%3Fed%3D2560#${hostName}`;
   const pQistwstls = `trojan://${Pswd}\u0040${hostName}:443?security=tls&type=ws&host=${hostName}&sni=${hostName}&fp=random&path=%2F%3Fed%3D2560#${hostName}`;
-  const note = `正在使用的ProxyIP：${proxyIP}`;
+  const note = `正在使用的ProxyIP：${proxyIPList.join(', ')}`;
   if (hostName.includes('pages.dev')) {
     return `
 ==========================配置详解==============================
@@ -513,7 +599,7 @@ clash-meta
     password: ${Pswd}
     network: ws
     tls: true
-    udp: true
+    udp: false
     sni: ${hostName}
     skip-cert-verify: false
     ws-opts:
@@ -538,7 +624,7 @@ clash-meta
     WINDOW = false;
   }
   var WEB_WORKER = !WINDOW && typeof self === "object";
-  var NODE_JS = !root.JS_SHA256_NO_NODE_JS && typeof process === "object" && process.versions && process.versions.node;
+  var NODE_JS = false;
   if (NODE_JS) {
     root = global;
   } else if (WEB_WORKER) {
