@@ -2,3 +2,6 @@ clash/linux/dashboard/
 .vscode/
 # Python
 __pycache__/
+
+# Generated Cloudflare Worker bundles
+cf/_*_worker.js
