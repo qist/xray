@@ -18,23 +18,23 @@ const bufferSize = 0;
 const maxHeaderSize = 4 * 1024;
 
 function getUserId(env) {
-    return (env && (env.uuid || env.UUID || env.userID)) || userID;
+    return (env && (env.k7q || env.UUID || env.uuid || env.userID)) || userID;
 }
 
 function getTransportPath(env) {
-    const p = (env && (env.xhttp_path || env.XHTTP_PATH || env.path)) || transportPath;
+    const p = (env && (env.p3m || env.xhttp_path || env.XHTTP_PATH || env.path)) || transportPath;
     const s = `${p}`.trim();
     if (!s) return transportPath;
     return s.startsWith('/') ? s : `/${s}`;
 }
 
 function getProxyList(env) {
-    const envProxyList = parseProxyList(env && (env.proxyip || env.PROXYIP || env.proxyIP));
+    const envProxyList = parseProxyList(env && (env.r9x || env.proxyip || env.PROXYIP || env.proxyIP));
     return envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
 }
 
 function getPadRange(env) {
-    const raw = (env && (env.xpadding_range || env.XPADDING_RANGE)) || padRange;
+    const raw = (env && (env.d2v || env.xpadding_range || env.XPADDING_RANGE)) || padRange;
     const s = `${raw}`.trim();
     if (!s || s === '0') return null;
     if (s.includes('-')) {
@@ -51,7 +51,7 @@ function getPadRange(env) {
 }
 
 function getBufferSize(env) {
-    const raw = env && (env.buffer_size || env.BUFFER_SIZE);
+    const raw = env && (env.b6w || env.buffer_size || env.BUFFER_SIZE);
     if (raw === undefined || raw === null || raw === '') return bufferSize;
     if (`${raw}`.trim() === '0') return 0;
     const kb = parseInt(raw, 10);
@@ -60,7 +60,7 @@ function getBufferSize(env) {
 }
 
 function getProxyHost(env) {
-    const raw = (env && (env.proxy || env.PROXY || env.disguise_host)) || 'maimai.sega.jp';
+    const raw = (env && (env.h4n || env.proxy || env.PROXY || env.disguise_host)) || 'maimai.sega.jp';
     const list = `${raw}`.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
     if (!list.length) return 'maimai.sega.jp';
     return list[Math.floor(Math.random() * list.length)];

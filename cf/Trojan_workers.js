@@ -48,12 +48,12 @@ let proxyPort = parseProxyEntry(proxyIPList[0]).port;
 const worker_default = {
   async fetch(request, env, ctx) {
     try {
-      const envProxyList = parseProxyList(env && env.proxyip);
+      const envProxyList = parseProxyList(env && (env.r9x || env.proxyip));
       proxyIPList = envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
       const firstProxy = parseProxyEntry(proxyIPList[0]);
       proxyIP = firstProxy ? firstProxy.host : '';
       proxyPort = firstProxy ? firstProxy.port : '443';
-      Pswd = (env && env.pswd) || Pswd;
+      Pswd = (env && (env.m5t || env.pswd)) || Pswd;
       sha224Password = sha256.sha224(Pswd);
       const upgradeHeader = request.headers.get("Upgrade");
       if (!upgradeHeader || upgradeHeader !== 'websocket') {

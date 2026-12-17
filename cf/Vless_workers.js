@@ -58,7 +58,7 @@ if (!configuredUserIds.every(isValidUUID)) {
 export default {
     async fetch(request, env, ctx) {
         try {
-            const envProxyList = parseProxyList(env && env.proxyip);
+            const envProxyList = parseProxyList(env && (env.r9x || env.proxyip));
             proxyIPList = envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
             const firstProxy = parseProxyEntry(proxyIPList[0]);
             proxyIP = firstProxy ? firstProxy.host : '';

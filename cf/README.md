@@ -8,7 +8,7 @@
 | `Trojan_workers.js` | Trojan over WebSocket |
 | `Vless_xhttp_workers.js` | 纯 VLESS over XHTTP（stream-one），不含 WS |
 | `obfuscator.json` | 推荐的混淆配置（Workers 兼容，不生成 eval） |
-| `_Vless_xhttp_worker.js` | 按本地配置生成的混淆产物（部署前请用自己的配置重新生成） |
+| `_worker.js` | 按本地配置生成的混淆产物（部署前请用自己的配置重新生成） |
 
 ---
 
@@ -20,6 +20,7 @@
 4. HTTPS 端口可选：`443、8443、2053、2083、2087、2096`。
 5. `proxyIPs` 可自行修改，例如 `www.test.com:4065`；它用于中转 Cloudflare 前置站点。
 6. 访问 `xxx/userID` 或 `xxx/Pswd` 可查看节点配置。
+7. 环境变量可用中性随机名：`r9x`（ProxyIP 列表，兼容 `proxyip`）、`m5t`（Trojan 密码，兼容 `pswd`）。
 
 部署方式参考：https://peanut996.com/vless-on-cloudflare-workers/
 
@@ -43,16 +44,16 @@ const proxyIPs = ['proxyip.cmliussss.net'];
 - `transportPath`：XHTTP 路径，客户端需完全一致。
 - `proxyIPs`：Cloudflare 前置站点的中转地址列表；未设置环境变量 `proxyip` 时随机取一个。
 
-环境变量（在 Worker 的「变量和机密」里设置，优先级高于源码常量；均可选）：
+环境变量（在 Worker 的「变量和机密」里设置，优先级高于源码常量；均可选）。为避免暴露协议特征，推荐使用中性随机变量名（代码同时兼容旧名）：
 
-| 变量 | 说明 | 示例 |
-| --- | --- | --- |
-| `uuid` / `UUID` | VLESS 用户 UUID，支持逗号分隔多个 | `uuid=xxxx-...` |
-| `xhttp_path` / `XHTTP_PATH` | 传输路径，客户端需一致 | `xhttp_path=/assets-xxxx` |
-| `proxyip` / `PROXYIP` | ProxyIP 候选列表，逗号或空格分隔 | `proxyip=a.com:443,b.com:443` |
-| `xpadding_range` / `XPADDING_RANGE` | 响应头 `X-Padding` 长度范围（如 `100-1000` 或 `10`），默认 `0` 关闭 | `xpadding_range=100-1000` |
-| `buffer_size` / `BUFFER_SIZE` | 上行合并缓冲大小（KiB），默认关闭（`0`），按需开启 | `buffer_size=32` |
-| `proxy` / `PROXY` | 伪装页反代目标域名，逗号分隔多个随机选 | `proxy=example.com` |
+| 变量 | 兼容旧名 | 说明 | 示例 |
+| --- | --- | --- | --- |
+| `k7q` | `uuid` / `UUID` | 用户 UUID，支持逗号分隔多个 | `k7q=xxxx-...` |
+| `p3m` | `xhttp_path` / `XHTTP_PATH` | 传输路径，客户端需一致 | `p3m=/assets-xxxx` |
+| `r9x` | `proxyip` / `PROXYIP` | ProxyIP 候选列表，逗号或空格分隔 | `r9x=a.com:443,b.com:443` |
+| `d2v` | `xpadding_range` / `XPADDING_RANGE` | 响应头 `X-Padding` 长度范围（如 `100-1000` 或 `10`），默认 `0` 关闭 | `d2v=100-1000` |
+| `b6w` | `buffer_size` / `BUFFER_SIZE` | 上行合并缓冲大小（KiB），默认关闭（`0`），按需开启 | `b6w=32` |
+| `h4n` | `proxy` / `PROXY` | 伪装页反代目标域名，逗号分隔多个随机选 | `h4n=example.com` |
 
 未设置时使用脚本里的默认值（`userID`、`transportPath`、`proxyIPs`、`maimai.sega.jp`、`X-Padding` 关闭、`buffer_size` 关闭）。
 
@@ -83,8 +84,8 @@ const proxyIPs = ['proxyip.cmliussss.net'];
 npm i -D javascript-obfuscator
 npx javascript-obfuscator cf/Vless_xhttp_workers.js \
   --config cf/obfuscator.json \
-  --output cf/_Vless_xhttp_worker.js
-node --check cf/_Vless_xhttp_worker.js
+  --output cf/_worker.js
+node --check cf/_worker.js
 ```
 
 注意：`javascript-obfuscator` 只是代码混淆，不是加密；链路加密由 Cloudflare HTTPS 完成。不要使用会生成 `eval` / `new Function` 的选项，Workers 运行时禁止动态代码。
@@ -92,7 +93,7 @@ node --check cf/_Vless_xhttp_worker.js
 ### 4. 部署
 
 ```bash
-npx wrangler deploy cf/_Vless_xhttp_worker.js \
+npx wrangler deploy cf/_worker.js \
   --name cf-xhttp-pure \
   --compatibility-date 2026-12-16 \
   --domain 你的自定义域名 \
@@ -103,7 +104,7 @@ npx wrangler deploy cf/_Vless_xhttp_worker.js \
 
 如果自定义域名绑定后出现 522（Worker 日志里没有请求，多为自定义域名路由未生效），可以改用 Worker `routes`（在 CF 面板中给二级域名加一条 A 记录并开启代理，然后 `wrangler deploy` 时加 `--route 你的自定义域名/*`），或在面板里删掉重建自定义域名绑定。
 
-也可以在 Workers 控制台直接粘贴 `cf/_Vless_xhttp_worker.js` 的内容部署，并在「变量和机密」里设置 `proxyip`。
+也可以在 Workers 控制台直接粘贴 `cf/_worker.js` 的内容部署，并在「变量和机密」里设置 `proxyip`。
 
 ### 5. 客户端配置
 

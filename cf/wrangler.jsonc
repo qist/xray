@@ -1,0 +1,35 @@
+// Cloudflare Worker 部署配置（纯流式节点）
+// 用法：
+//   1. 把 name 改成随机值（不要用敏感协议词）
+//   2. 把 routes[0].pattern 改成随机二级域名（该域名必须属于同一 Cloudflare 账号）
+//   3. 部署：npx wrangler deploy --config cf/wrangler.jsonc
+//   4. 用 main 指向混淆产物 cf/_worker.js（先在本地用 obfuscator.json 生成）
+{
+  "name": "your-random-worker-name",
+  // 混淆后的 Worker 入口文件，部署前用 cf/obfuscator.json 生成
+  "main": "_worker.js",
+  "compatibility_date": "2026-12-16",
+
+  // 只走自定义域名，关闭默认 workers.dev 子域（避免被扫描器发现并举报）
+  "workers_dev": false,
+  // 不要启用 Preview URL / Version URL（它们同样是 *.workers.dev）
+  "preview_urls": false,
+  "version_urls": false,
+
+  "routes": [
+    {
+      "pattern": "your-random-subdomain.example.com",
+      "custom_domain": true
+    }
+  ],
+
+  // 环境变量名均为中性随机名，对应代码里读取的别名
+  "vars": {
+    "k7q": "REPLACE-WITH-YOUR-UUID",
+    "p3m": "/REPLACE-WITH-RANDOM-PATH",
+    "r9x": "proxyip.cmliussss.net:443,ProxyIP.US.CMLiussss.net:443,ProxyIP.JP.CMLiussss.net:443,ProxyIP.SG.CMLiussss.net:443,proxyip.us.fxxk.dedyn.io:443",
+    "d2v": "0",
+    "b6w": "0",
+    "h4n": "maimai.sega.jp"
+  }
+}

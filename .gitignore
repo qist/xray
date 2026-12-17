@@ -4,4 +4,5 @@ clash/linux/dashboard/
 __pycache__/
 
 # Generated Cloudflare Worker bundles
+cf/_worker.js
 cf/_*_worker.js
