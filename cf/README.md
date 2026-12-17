@@ -35,7 +35,6 @@
 let userID = '你的UUID';
 const transportPath = '/你的随机路径';
 const proxyIPs = ['proxyip.cmliussss.net'];
-const strictXHTTPPadding = false;
 ```
 
 说明：
@@ -43,15 +42,19 @@ const strictXHTTPPadding = false;
 - `userID`：VLESS 用户 UUID。
 - `transportPath`：XHTTP 路径，客户端需完全一致。
 - `proxyIPs`：Cloudflare 前置站点的中转地址列表；未设置环境变量 `proxyip` 时随机取一个。
-- `strictPadding`：设为 `true` 时校验客户端请求 `Referer` 中的 `x_padding` 长度。
 
-Node 变量（可选）：
+环境变量（在 Worker 的「变量和机密」里设置，优先级高于源码常量；均可选）：
 
-```text
-proxyip = proxyip.cmliussss.net:443
-```
+| 变量 | 说明 | 示例 |
+| --- | --- | --- |
+| `uuid` / `UUID` | VLESS 用户 UUID，支持逗号分隔多个 | `uuid=xxxx-...` |
+| `xhttp_path` / `XHTTP_PATH` | 传输路径，客户端需一致 | `xhttp_path=/assets-xxxx` |
+| `proxyip` / `PROXYIP` | ProxyIP 候选列表，逗号或空格分隔 | `proxyip=a.com:443,b.com:443` |
+| `xpadding_range` / `XPADDING_RANGE` | 响应头 `X-Padding` 长度范围（如 `100-1000` 或 `10`），默认 `0` 关闭 | `xpadding_range=100-1000` |
+| `buffer_size` / `BUFFER_SIZE` | 上行合并缓冲大小（KiB），默认关闭（`0`），按需开启 | `buffer_size=32` |
+| `proxy` / `PROXY` | 伪装页反代目标域名，逗号分隔多个随机选 | `proxy=example.com` |
 
-未设置时使用脚本里的 `proxyIPs` 默认值。
+未设置时使用脚本里的默认值（`userID`、`transportPath`、`proxyIPs`、`maimai.sega.jp`、`X-Padding` 关闭、`buffer_size` 关闭）。
 
 ### 2. 路由行为
 
@@ -71,8 +74,9 @@ proxyip = proxyip.cmliussss.net:443
 
 ### 3. 干扰与混淆
 
-- 响应带随机长度的 `X-Padding`、随机干扰头、`X-Request-Id`。
-- `stream-one` 响应使用 `text/event-stream`、`Cache-Control: no-store`、`X-Accel-Buffering: no`。
+- 响应头默认保持最简：`Content-Type: application/octet-stream` 与 `Cache-Control: no-store`；`X-Padding` 默认关闭，需要时可通过 `xpadding_range` 打开。
+- 错误响应统一为 `text/plain` 400/404；非传输路径的 GET 反代伪装（目标可用 `proxy` 覆盖），POST 返回 404。
+- 读 VLESS 头有大小上限（最大 4 KiB）；上行合并缓冲默认关闭，需要时可用 `buffer_size` 开启（值为 KiB）。
 - 部署前建议重新混淆：
 
 ```bash
@@ -96,6 +100,8 @@ npx wrangler deploy cf/_Vless_xhttp_worker.js \
 ```
 
 自定义域名要求该域名在同一个 Cloudflare 账号下；Wrangler 会自动创建/管理对应 DNS 记录，若之前手动建过记录需先删除。
+
+如果自定义域名绑定后出现 522（Worker 日志里没有请求，多为自定义域名路由未生效），可以改用 Worker `routes`（在 CF 面板中给二级域名加一条 A 记录并开启代理，然后 `wrangler deploy` 时加 `--route 你的自定义域名/*`），或在面板里删掉重建自定义域名绑定。
 
 也可以在 Workers 控制台直接粘贴 `cf/_Vless_xhttp_worker.js` 的内容部署，并在「变量和机密」里设置 `proxyip`。
 

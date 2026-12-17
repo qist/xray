@@ -4,7 +4,7 @@
 import { connect } from 'cloudflare:sockets';
 
 let userID = '712dfd0a-d3f4-4ce5-8967-08e385695b86';
-const transportPath = '/assets-6iy4xoaw0dgp';
+let transportPath = '/assets-6iy4xoaw0dgp';
 const proxyIPs = [
     'proxyip.cmliussss.net',
     'ProxyIP.US.CMLiussss.net',
@@ -12,40 +12,82 @@ const proxyIPs = [
     'ProxyIP.SG.CMLiussss.net',
     'proxyip.us.fxxk.dedyn.io',
 ];
-const strictPadding = false;
 const dohURL = 'https://cloudflare-dns.com/dns-query';
+const padRange = '0';
+const bufferSize = 0;
+const maxHeaderSize = 4 * 1024;
 
-const configuredUserIds = userID.includes(',') ? userID.split(',').map(u => u.trim()) : [userID];
-if (!configuredUserIds.every(isValidUUID)) {
-    throw new Error('uuid is not valid');
+function getUserId(env) {
+    return (env && (env.uuid || env.UUID || env.userID)) || userID;
 }
 
-function randStr(n) {
-    const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
-    const a = new Uint8Array(n);
-    crypto.getRandomValues(a);
-    let s = '';
-    for (const x of a) s += chars[x % chars.length];
-    return s;
+function getTransportPath(env) {
+    const p = (env && (env.xhttp_path || env.XHTTP_PATH || env.path)) || transportPath;
+    const s = `${p}`.trim();
+    if (!s) return transportPath;
+    return s.startsWith('/') ? s : `/${s}`;
 }
 
-function transportHeaders() {
-    const padLen = 100 + Math.floor(Math.random() * 901);
+function getProxyList(env) {
+    const envProxyList = parseProxyList(env && (env.proxyip || env.PROXYIP || env.proxyIP));
+    return envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
+}
+
+function getPadRange(env) {
+    const raw = (env && (env.xpadding_range || env.XPADDING_RANGE)) || padRange;
+    const s = `${raw}`.trim();
+    if (!s || s === '0') return null;
+    if (s.includes('-')) {
+        const parts = s.split('-').map(n => parseInt(n, 10));
+        if (parts.length === 2 && Number.isInteger(parts[0]) && Number.isInteger(parts[1])) {
+            const min = Math.max(0, Math.min(parts[0], parts[1]));
+            const max = Math.max(0, Math.max(parts[0], parts[1]));
+            return max > 0 ? [min, max] : null;
+        }
+        return null;
+    }
+    const fixed = parseInt(s, 10);
+    return Number.isInteger(fixed) && fixed > 0 ? [fixed, fixed] : null;
+}
+
+function getBufferSize(env) {
+    const raw = env && (env.buffer_size || env.BUFFER_SIZE);
+    if (raw === undefined || raw === null || raw === '') return bufferSize;
+    if (`${raw}`.trim() === '0') return 0;
+    const kb = parseInt(raw, 10);
+    if (!Number.isInteger(kb) || kb < 0) return bufferSize;
+    return Math.min(kb * 1024, 256 * 1024);
+}
+
+function getProxyHost(env) {
+    const raw = (env && (env.proxy || env.PROXY || env.disguise_host)) || 'maimai.sega.jp';
+    const list = `${raw}`.split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+    if (!list.length) return 'maimai.sega.jp';
+    return list[Math.floor(Math.random() * list.length)];
+}
+
+function transportHeaders(env) {
     const h = new Headers({
-        'Content-Type': 'text/event-stream',
+        'Content-Type': 'application/octet-stream',
         'Cache-Control': 'no-store',
-        'X-Accel-Buffering': 'no',
-        'X-Padding': randStr(padLen),
-        'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET, POST'
     });
-    h.set('X-' + randStr(8), randStr(16));
-    h.set('X-Request-Id', randStr(24));
+    const range = getPadRange(env);
+    if (range) {
+        const padLen = range[0] + Math.floor(Math.random() * (range[1] - range[0] + 1));
+        if (padLen > 0) {
+            const chars = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789';
+            const a = new Uint8Array(padLen);
+            crypto.getRandomValues(a);
+            let s = '';
+            for (const x of a) s += chars[x % chars.length];
+            h.set('X-Padding', s);
+        }
+    }
     return h;
 }
 
 function transportNotFound() {
-    return new Response('Not Found', { status: 404, headers: transportHeaders() });
+    return new Response('Not Found', { status: 404, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
 }
 
 class BodyReader {
@@ -68,22 +110,47 @@ class BodyReader {
         return out;
     }
 
-    async *rest() {
+    async *rest(bufferSize = 0) {
         if (this.buf.length) {
             yield this.buf;
             this.buf = new Uint8Array(0);
         }
+        if (!bufferSize || bufferSize <= 0) {
+            while (true) {
+                const { value, done } = await this.reader.read();
+                if (done) break;
+                yield value;
+            }
+            return;
+        }
+        let pending = new Uint8Array(0);
         while (true) {
             const { value, done } = await this.reader.read();
             if (done) break;
-            yield value;
+            if (!value || !value.length) continue;
+            if (pending.length === 0 && value.length >= bufferSize) {
+                yield value;
+                continue;
+            }
+            const merged = new Uint8Array(pending.length + value.length);
+            merged.set(pending, 0);
+            merged.set(value, pending.length);
+            pending = merged;
+            while (pending.length >= bufferSize) {
+                yield pending.slice(0, bufferSize);
+                pending = pending.slice(bufferSize);
+            }
         }
+        if (pending.length) yield pending;
     }
 }
 
 async function readHeader(br) {
     const prefix = await br.exact(18);
     const optLen = prefix[17];
+    if (18 + optLen + 4 + 1 + 255 > maxHeaderSize) {
+        throw new Error('vless header too large');
+    }
     const fixed = await br.exact(4 + optLen);
     const atype = fixed[3];
 
@@ -141,32 +208,24 @@ function parseProxyList(raw) {
 }
 
 async function QistHandler(request, env) {
-    if (strictPadding) {
-        const ref = request.headers.get('Referer') || '';
-        const m = ref.match(/[?&]x_padding=([^&]+)/);
-        if (!m || m[1].length < 64 || m[1].length > 2048) {
-            return transportNotFound();
-        }
-    }
     if (!request.body) {
-        return new Response('Bad Request', { status: 400, headers: transportHeaders() });
+        return new Response('Bad Request', { status: 400, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
     }
 
+    const effectiveUserID = getUserId(env);
     const br = new BodyReader(request.body);
     try {
         const header = await readHeader(br);
-        const parsed = await processQistHeader(header.buffer, userID);
+        const parsed = await processQistHeader(header.buffer, effectiveUserID);
         if (parsed.hasError) throw new Error(parsed.message);
         if (parsed.portRemote === 25) throw new Error('port 25 is blocked by Workers');
         if (parsed.isUDP) {
             if (parsed.portRemote !== 53) throw new Error('UDP only supported for DNS port 53');
-            return await handleUdpOutBound(br, parsed.vsVersion);
+            return await handleUdpOutBound(br, parsed.vsVersion, env);
         }
-        const envProxyList = parseProxyList(env && env.proxyip);
-        const proxyList = envProxyList.length ? envProxyList : parseProxyList(proxyIPs);
-        return await handleTcpOutBound(parsed.addressRemote, parsed.portRemote, br, parsed.vsVersion, proxyList);
+        return await handleTcpOutBound(parsed.addressRemote, parsed.portRemote, br, parsed.vsVersion, getProxyList(env), env);
     } catch (e) {
-        return new Response('Bad Request', { status: 400, headers: transportHeaders() });
+        return new Response('Bad Request', { status: 400, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
     }
 }
 
@@ -224,7 +283,7 @@ async function connectWithTimeout(hostname, port, timeoutMs = 8000) {
     return sock;
 }
 
-async function handleTcpOutBound(addressRemote, portRemote, br, vsVersion, proxyList) {
+async function handleTcpOutBound(addressRemote, portRemote, br, vsVersion, proxyList, env) {
     let directIP = '';
     try {
         directIP = await resolveToIP(addressRemote);
@@ -292,7 +351,7 @@ async function handleTcpOutBound(addressRemote, portRemote, br, vsVersion, proxy
     (async () => {
         const upWriter = tcpSocket.writable.getWriter();
         try {
-            for await (const chunk of br.rest()) {
+            for await (const chunk of br.rest(getBufferSize(env))) {
                 await upWriter.write(chunk);
             }
             await upWriter.close();
@@ -302,10 +361,10 @@ async function handleTcpOutBound(addressRemote, portRemote, br, vsVersion, proxy
         }
     })();
 
-    return new Response(readable, { headers: transportHeaders() });
+    return new Response(readable, { headers: transportHeaders(env) });
 }
 
-async function handleUdpOutBound(br, vsVersion) {
+async function handleUdpOutBound(br, vsVersion, env) {
     const { readable, writable } = new TransformStream();
     const writer = writable.getWriter();
     const vsResponseHeader = new Uint8Array([vsVersion[0], 0]);
@@ -334,7 +393,7 @@ async function handleUdpOutBound(br, vsVersion) {
         };
 
         try {
-            for await (const chunk of br.rest()) {
+            for await (const chunk of br.rest(getBufferSize(env))) {
                 const u8 = chunk instanceof Uint8Array ? chunk : new Uint8Array(chunk);
                 const merged = new Uint8Array(pending.length + u8.length);
                 merged.set(pending, 0);
@@ -359,7 +418,7 @@ async function handleUdpOutBound(br, vsVersion) {
         }
     })();
 
-    return new Response(readable, { headers: transportHeaders() });
+    return new Response(readable, { headers: transportHeaders(env) });
 }
 
 function isIPv4Address(host) {
@@ -516,9 +575,9 @@ function stringify(arr, offset = 0) {
     return uuid;
 }
 
-function getQistConfig(userID, hostName) {
+function getQistConfig(userID, hostName, path) {
     const name = `${hostName}-xhttp`;
-    const share = `vless://${userID}@${hostName}:443?encryption=none&security=tls&sni=${hostName}&type=xhttp&host=${hostName}&path=${encodeURIComponent(transportPath)}&alpn=h3&mode=stream-one#${name}`;
+    const share = `vless://${userID}@${hostName}:443?encryption=none&security=tls&sni=${hostName}&type=xhttp&host=${hostName}&path=${encodeURIComponent(path)}&alpn=h3&mode=stream-one#${name}`;
     const xrayJson = `{
   "outbounds": [{
     "tag": "${name}",
@@ -532,7 +591,7 @@ function getQistConfig(userID, hostName) {
       "network": "xhttp",
       "security": "tls",
       "tlsSettings": {"serverName": "${hostName}", "alpn": ["h3"]},
-      "xhttpSettings": {"host": "${hostName}", "path": "${transportPath}", "mode": "stream-one"}
+      "xhttpSettings": {"host": "${hostName}", "path": "${path}", "mode": "stream-one"}
     }
   }]
 }`;
@@ -551,7 +610,7 @@ function getQistConfig(userID, hostName) {
     network: xhttp
     xhttp-opts:
       host: ${hostName}
-      path: ${transportPath}
+      path: ${path}
       mode: stream-one
 `;
     return `==========================纯 XHTTP 节点==============================
@@ -560,7 +619,7 @@ function getQistConfig(userID, hostName) {
 端口：443
 UUID：${userID}
 传输：xhttp
-路径：${transportPath}
+路径：${path}
 模式：stream-one
 TLS：开启，ALPN h3（用 H2 时改 alpn 为 h2）
 UDP：仅支持 DNS/53（DoH）
@@ -581,6 +640,8 @@ export default {
         try {
             const url = new URL(request.url);
             const host = request.headers.get('Host') || url.host;
+            const effectiveUserID = getUserId(env);
+            const effectivePath = getTransportPath(env);
 
             if (url.pathname === '/cf') {
                 return new Response(JSON.stringify(request.cf, null, 4), {
@@ -589,24 +650,28 @@ export default {
                 });
             }
 
-            if (url.pathname === `/${userID}`) {
-                return new Response(getQistConfig(userID, host), {
+            if (url.pathname === `/${effectiveUserID}`) {
+                return new Response(getQistConfig(effectiveUserID, host, effectivePath), {
                     status: 200,
                     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
                 });
             }
 
-            if (request.method === 'POST' && (url.pathname === transportPath || url.pathname === transportPath + '/')) {
+            if (request.method === 'POST' && (url.pathname === effectivePath || url.pathname === effectivePath + '/')) {
                 return await QistHandler(request, env);
             }
 
-            url.hostname = 'maimai.sega.jp';
+            if (request.method === 'POST') {
+                return transportNotFound();
+            }
+
+            url.hostname = getProxyHost(env);
             url.protocol = 'https:';
             const proxied = new Request(url, request);
             return await fetch(proxied);
         } catch (err) {
             /** @type {Error} */ const e = err;
-            return new Response(e.toString(), { status: 500, headers: transportHeaders() });
+            return new Response(e.toString(), { status: 500, headers: { 'Content-Type': 'text/plain;charset=utf-8' } });
         }
     },
 };
