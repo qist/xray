@@ -1,5 +1,5 @@
-// Pure VLESS transport (stream-one) for Cloudflare Workers
-// Based on cf/Vless_workers.js, WS code removed.
+// Pure tunnel transport (stream-one) for Cloudflare Workers
+// WS code removed.
 // @ts-ignore
 import { connect } from 'cloudflare:sockets';
 
@@ -99,7 +99,7 @@ class BodyReader {
     async exact(n) {
         while (this.buf.length < n) {
             const { value, done } = await this.reader.read();
-            if (done) throw new Error('unexpected EOF in VLESS header');
+            if (done) throw new Error('unexpected EOF in tunnel header');
             const merged = new Uint8Array(this.buf.length + value.length);
             merged.set(this.buf, 0);
             merged.set(value, this.buf.length);
@@ -149,7 +149,7 @@ async function readHeader(br) {
     const prefix = await br.exact(18);
     const optLen = prefix[17];
     if (18 + optLen + 4 + 1 + 255 > maxHeaderSize) {
-        throw new Error('vless header too large');
+        throw new Error('tunnel header too large');
     }
     const fixed = await br.exact(4 + optLen);
     const atype = fixed[3];
@@ -576,7 +576,7 @@ function stringify(arr, offset = 0) {
 }
 
 function getQistConfig(userID, hostName, path) {
-    const name = `${hostName}-xhttp`;
+    const name = `${hostName}`;
     const share = `vless://${userID}@${hostName}:443?encryption=none&security=tls&sni=${hostName}&type=xhttp&host=${hostName}&path=${encodeURIComponent(path)}&alpn=h3&mode=stream-one#${name}`;
     const xrayJson = `{
   "outbounds": [{
